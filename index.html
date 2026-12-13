@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прогноз трудоустройства выпускников вузов</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--tx:#1d2330;--mut:#667085;--ac:#2f5fd0;--bd:#e3e6ec;--ok:#1f9d55;--mid:#d98b00;--bad:#d64545}
+@media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2029;--tx:#e8ebf2;--mut:#98a2b3;--ac:#6d93f2;--bd:#2c3340}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.1rem;margin:0 0 12px}
+.sub{color:var(--mut);margin:0 0 20px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px}
+label{display:block;font-size:.85rem;color:var(--mut);margin:12px 0 4px}
+input,select{width:100%;padding:9px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);font:inherit}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{margin-top:16px;width:100%;padding:11px;border:0;border-radius:8px;background:var(--ac);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+details{margin-top:12px}summary{cursor:pointer;color:var(--ac)}
+.big{font-size:3rem;font-weight:700;line-height:1}
+.bar{height:12px;background:var(--bd);border-radius:6px;margin:12px 0;overflow:hidden}
+.bar i{display:block;height:100%;width:0;transition:width .4s}
+.tag{display:inline-block;padding:2px 10px;border-radius:12px;color:#fff;font-size:.85rem}
+.mut{color:var(--mut);font-size:.88rem}
+ol{margin:6px 0 0;padding-left:22px}li{margin:2px 0}li b{float:right;margin-left:12px}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Прогноз доли трудоустроенных выпускников вузов</h1>
+<p class="sub">Нейронная сеть 64–32–1, обученная на данных мониторинга Роструда (2016–2024). Прогноз относится к группе выпускников, а не к отдельному человеку.</p>
+<div id="fatal" class="err"></div>
+<div class="grid">
+  <div class="card">
+    <h2>Параметры группы выпускников</h2>
+    <label for="level">Уровень образования</label>
+    <select id="level"><option value="b">Бакалавриат, специалитет</option><option value="m">Магистратура</option></select>
+    <label for="spec">Направление подготовки (начните вводить код или название)</label>
+    <input id="spec" list="speclist" autocomplete="off" placeholder="например, 40.03.01 Юриспруденция">
+    <datalist id="speclist"></datalist>
+    <label for="region">Регион образовательной организации</label>
+    <select id="region"></select>
+    <div class="row">
+      <div><label for="gender">Пол</label>
+        <select id="gender"><option value="both">Оба (среднее)</option><option value="0">Мужской</option><option value="1">Женский</option></select></div>
+      <div><label for="year">Год выпуска</label><input id="year" type="number" min="2016" max="2030" value="2024"></div>
+    </div>
+    <details><summary>Дополнительные параметры</summary>
+      <div class="row">
+        <div><label for="count">Численность выпуска</label><input id="count" type="number" min="10" value="100"></div>
+        <div><label for="age">Средний возраст</label><input id="age" type="number" step="0.1" value="23"></div>
+      </div>
+      <label for="combine">Доля совмещавших учёбу и работу, % (по умолчанию — типичное значение)</label>
+      <input id="combine" type="number" min="0" max="100" step="0.1">
+    </details>
+    <button id="go">Рассчитать прогноз</button>
+    <p id="msg" class="err mut"></p>
+  </div>
+  <div class="card" id="res">
+    <h2>Результат</h2>
+    <p class="mut">Выберите направление и нажмите «Рассчитать прогноз».</p>
+  </div>
+</div>
+<div class="card" style="margin-top:16px">
+  <h2>О модели</h2>
+  <p class="mut" id="about"></p>
+  <p class="mut">Ограничения: данные агрегированы, неформальная занятость не учитывается, для лет после 2024 прогноз является экстраполяцией. Результат — ориентировочная оценка, а не точное предсказание.</p>
+</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let M,W,IDX={},SPEC={};
+const fmt=v=>v.toFixed(1).replace('.',',');
+
+async function init(){
+  try{
+    [M,W]=await Promise.all([fetch('meta.json').then(r=>r.json()),fetch('model.json').then(r=>r.json())]);
+  }catch(e){
+    $('fatal').textContent='Не удалось загрузить meta.json / model.json. Откройте сайт через GitHub Pages или локальный сервер (python -m http.server), а не двойным кликом по файлу.';
+    return;
+  }
+  M.feature_names.forEach((n,i)=>IDX[n]=i);
+  M.specs.forEach(s=>SPEC[s.code]=s);
+  $('region').innerHTML=M.regions.map(r=>`<option>${r}</option>`).join('');
+  const m=M.metrics||{};
+  $('about').textContent=`Полносвязная сеть: ${M.feature_names.length} входных признаков → 64 (ReLU) → 32 (ReLU) → 1 (linear).`+
+    (m.random?` На тестовой выборке MAE = ${fmt(m.random.mae)} п. п., R² = ${m.random.r2.toFixed(3).replace('.',',')}.`:'')+
+    (m.time?` При проверке на выпуске 2024 г. MAE = ${fmt(m.time.mae)} п. п.`:'');
+  fillList(); applyDefaults();
+  $('level').onchange=()=>{fillList();applyDefaults();$('spec').value=''};
+  $('spec').addEventListener('change',()=>{
+    const c=$('spec').value.trim().split(/\s+/)[0],d=M.spec_defaults&&M.spec_defaults[c]&&M.spec_defaults[c][$('level').value];
+    if(d){$('count').value=d.count;$('age').value=d.age;$('combine').value=d.combine}
+  });
+  $('go').onclick=run;
+}
+function fillList(){
+  const lv=$('level').value;
+  $('speclist').innerHTML=M.specs.filter(s=>s.levels.includes(lv))
+    .map(s=>`<option value="${s.code} ${s.name}">`).join('');
+}
+function applyDefaults(){
+  const d=M.defaults[$('level').value];
+  $('count').value=d.count;$('age').value=d.age;$('combine').value=d.combine;
+}
+function vec(p){
+  const x=new Float32Array(M.feature_names.length);
+  const set=(n,v)=>{if(IDX[n]!==undefined)x[IDX[n]]=v};
+  const sc=(n,v)=>{const k=M.num_cols.indexOf(n);return (v-M.scaler.mean[k])/M.scaler.scale[k]};
+  set('log_count',sc('log_count',Math.log1p(p.count)));
+  set('age',sc('age',p.age));
+  set('combine',sc('combine',p.combine));
+  set('combine_na',0);
+  set('year_n',sc('year_n',(p.year-M.year_min)/M.year_span));
+  set('female',p.female);
+  set('master',p.level==='m'?1:0);
+  set('specialty_section_'+p.section,1);
+  set('spec_'+(M.top.includes(p.code)?p.code:'other'),1);
+  set('object_name_'+p.region,1);
+  return x;
+}
+function dense(x,Wm,b,relu){
+  const n=b.length,o=Float32Array.from(b);
+  for(let i=0;i<x.length;i++){const xi=x[i];if(!xi)continue;const r=Wm[i];for(let j=0;j<n;j++)o[j]+=xi*r[j]}
+  if(relu)for(let j=0;j<n;j++)if(o[j]<0)o[j]=0;
+  return o;
+}
+function predict(p){
+  const f=g=>{const x=vec({...p,female:g});
+    const o=dense(dense(dense(x,W.W1,W.b1,true),W.W2,W.b2,true),W.W3,W.b3,false)[0];
+    return Math.min(1,Math.max(0,o))*100};
+  return p.female==='both'?(f(0)+f(1))/2:f(+p.female);
+}
+function run(){
+  $('msg').textContent='';
+  const code=$('spec').value.trim().split(/\s+/)[0], s=SPEC[code], lv=$('level').value;
+  if(!s||!s.levels.includes(lv)){$('msg').textContent='Выберите направление из списка подсказок.';return}
+  const c=$('combine').value;
+  const p={level:lv,code,section:s.section,region:$('region').value,female:$('gender').value==='both'?'both':+$('gender').value,
+    year:+$('year').value,count:Math.max(10,+$('count').value||100),age:+$('age').value||23,combine:(c===''?M.defaults[lv].combine:+c)/100};
+  const v=predict(p);
+  const col=v>=80?'var(--ok)':v>=70?'var(--mid)':'var(--bad)';
+  const lab=v>=80?'высокая':v>=70?'средняя':'ниже средней';
+  const mae=M.metrics&&M.metrics.random?M.metrics.random.mae:null;
+  const fact=M.fact2024&&M.fact2024[code]&&M.fact2024[code][lv];
+  const all=M.regions.map(r=>[r,predict({...p,region:r})]).sort((a,b)=>b[1]-a[1]);
+  const li=a=>a.map(([r,x])=>`<li>${r}<b>${fmt(x)}%</b></li>`).join('');
+  $('res').innerHTML=`<h2>Результат</h2>
+    <div class="mut">${s.code} ${s.name}</div>
+    <div class="big" style="color:${col}">${fmt(v)}%</div>
+    <div class="bar"><i style="width:${v}%;background:${col}"></i></div>
+    <span class="tag" style="background:${col}">доля трудоустроенных: ${lab}</span>
+    <p class="mut">${mae?`Типичная погрешность модели — около ±${fmt(mae)} п. п. `:''}${fact!=null?`Фактическое среднее по этому направлению в 2024 г. (по всей России): ${fmt(fact)}%.`:''}</p>
+    <h2 style="margin-top:16px">Регионы с наибольшим прогнозом</h2><ol>${li(all.slice(0,5))}</ol>
+    <h2 style="margin-top:16px">Регионы с наименьшим прогнозом</h2><ol>${li(all.slice(-5).reverse())}</ol>`;
+}
+init();
+</script>
+</body>
+</html>
